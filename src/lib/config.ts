@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, no-console, @typescript-eslint/no-non-null-assertion */
-
 import { getStorage } from '@/lib/db';
 
 import { AdminConfig } from './admin.types';
@@ -48,17 +47,39 @@ export const API_CONFIG = {
 let fileConfig: ConfigFileStruct;
 let cachedConfig: AdminConfig;
 
+// 兜底：历史配置可能缺少 SiteConfig / UserConfig / Users 等字段，
+// 缺失时会导致 /api/login、/api/register 抛 TypeError 返回 500，这里统一补全
+function normalizeAdminConfig(cfg: any): AdminConfig {
+  if (!cfg || typeof cfg !== 'object') {
+    cfg = {} as any;
+  }
+  if (!cfg.SiteConfig || typeof cfg.SiteConfig !== 'object') {
+    cfg.SiteConfig = {} as any;
+  }
+  if (!cfg.UserConfig || typeof cfg.UserConfig !== 'object') {
+    cfg.UserConfig = { AllowRegister: false, Users: [] };
+  }
+  if (!Array.isArray(cfg.UserConfig.Users)) {
+    cfg.UserConfig.Users = [];
+  }
+  if (!Array.isArray(cfg.SourceConfig)) {
+    cfg.SourceConfig = [];
+  }
+  if (!Array.isArray(cfg.CustomCategories)) {
+    cfg.CustomCategories = [];
+  }
+  return cfg as AdminConfig;
+}
+
 async function initConfig() {
   if (cachedConfig) {
     return;
   }
-
   if (process.env.DOCKER_ENV === 'true') {
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const _require = eval('require') as NodeRequire;
     const fs = _require('fs') as typeof import('fs');
     const path = _require('path') as typeof import('path');
-
     const configPath = path.join(process.cwd(), 'config.json');
     const raw = fs.readFileSync(configPath, 'utf-8');
     fileConfig = JSON.parse(raw) as ConfigFileStruct;
@@ -67,11 +88,11 @@ async function initConfig() {
     // 默认使用编译时生成的配置
     fileConfig = runtimeConfig as unknown as ConfigFileStruct;
   }
+
   const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
   if (storageType !== 'localstorage') {
     // 数据库存储，读取并补全管理员配置
     const storage = getStorage();
-
     try {
       // 尝试从数据库获取管理员配置
       let adminConfig: AdminConfig | null = null;
@@ -94,6 +115,7 @@ async function initConfig() {
       const customCategories = fileConfig.custom_category || [];
 
       if (adminConfig) {
+        adminConfig = normalizeAdminConfig(adminConfig);
         // 补全 SourceConfig
         const sourceConfigMap = new Map(
           (adminConfig.SourceConfig || []).map((s) => [s.key, s])
@@ -125,7 +147,6 @@ async function initConfig() {
         if (!adminConfig.CustomCategories) {
           adminConfig.CustomCategories = [];
         }
-
         // 补全 CustomCategories
         const customCategoriesMap = new Map(
           adminConfig.CustomCategories.map((c) => [c.query + c.type, c])
@@ -165,6 +186,7 @@ async function initConfig() {
             });
           }
         });
+
         // 站长
         const ownerUser = process.env.USERNAME;
         if (ownerUser) {
@@ -190,6 +212,7 @@ async function initConfig() {
             role: 'owner',
           });
         }
+
         adminConfig = {
           SiteConfig: {
             SiteName: process.env.SITE_NAME || 'MoonTV',
@@ -282,18 +305,21 @@ export async function getConfig(): Promise<AdminConfig> {
     await initConfig();
     return cachedConfig;
   }
+
   // 非 docker 环境且 DB 存储，直接读 db 配置
   const storage = getStorage();
   let adminConfig: AdminConfig | null = null;
   if (storage && typeof (storage as any).getAdminConfig === 'function') {
     adminConfig = await (storage as any).getAdminConfig();
   }
+
   if (adminConfig) {
+    // 兜底补全缺失字段，避免后续读取 UserConfig.Users 抛 TypeError
+    adminConfig = normalizeAdminConfig(adminConfig);
     // 确保 CustomCategories 被初始化
     if (!adminConfig.CustomCategories) {
       adminConfig.CustomCategories = [];
     }
-
     // 合并一些环境变量配置
     adminConfig.SiteConfig.SiteName = process.env.SITE_NAME || 'MoonTV';
     adminConfig.SiteConfig.Announcement =
@@ -358,6 +384,7 @@ export async function getConfig(): Promise<AdminConfig> {
     }));
 
     const ownerUser = process.env.USERNAME || '';
+
     // 检查配置中的站长用户是否和 USERNAME 匹配，如果不匹配则降级为普通用户
     let containOwner = false;
     adminConfig.UserConfig.Users.forEach((user) => {
@@ -377,6 +404,7 @@ export async function getConfig(): Promise<AdminConfig> {
         role: 'owner',
       });
     }
+
     cachedConfig = adminConfig;
   } else {
     // DB 无配置，执行一次初始化
@@ -388,6 +416,7 @@ export async function getConfig(): Promise<AdminConfig> {
 export async function resetConfig() {
   const storageType = process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage';
   const storage = getStorage();
+
   // 获取所有用户名，用于补全 Users
   let userNames: string[] = [];
   if (storage && typeof (storage as any).getAllUsers === 'function') {
@@ -403,7 +432,6 @@ export async function resetConfig() {
     const _require = eval('require') as NodeRequire;
     const fs = _require('fs') as typeof import('fs');
     const path = _require('path') as typeof import('path');
-
     const configPath = path.join(process.cwd(), 'config.json');
     const raw = fs.readFileSync(configPath, 'utf-8');
     fileConfig = JSON.parse(raw) as ConfigFileStruct;
@@ -415,6 +443,7 @@ export async function resetConfig() {
 
   const apiSiteEntries = Object.entries(fileConfig.api_site);
   const customCategories = fileConfig.custom_category || [];
+
   let allUsers = userNames.map((uname) => ({
     username: uname,
     role: 'user',
@@ -427,6 +456,7 @@ export async function resetConfig() {
       role: 'owner',
     });
   }
+
   const adminConfig = {
     SiteConfig: {
       SiteName: process.env.SITE_NAME || 'MoonTV',
@@ -468,10 +498,12 @@ export async function resetConfig() {
   if (storage && typeof (storage as any).setAdminConfig === 'function') {
     await (storage as any).setAdminConfig(adminConfig);
   }
+
   if (cachedConfig == null) {
     // serverless 环境，直接使用 adminConfig
     cachedConfig = adminConfig;
   }
+
   cachedConfig.SiteConfig = adminConfig.SiteConfig;
   cachedConfig.UserConfig = adminConfig.UserConfig;
   cachedConfig.SourceConfig = adminConfig.SourceConfig;
